@@ -1,0 +1,132 @@
+-- Copyright 2026 The qoi-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Steps
+pub mod Writing
+
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from std.List use append_assoc
+
+from Rattle.qoi.crate.proofs.Steps use done, more, consume
+from RattleGenerated.Prelude use inl, inr
+use Rattle.qoi.crate.needs as needs
+from Rattle.qoi.crate.proofs.Writing use advance, finish, file, close, ready, defer
+from RattleGenerated.Prelude use [], ℕ, length, drop, ◌-◌, ◌*◌, ◌≤◌, ◌≡◌, ◌++◌, true, refl
+from Rattle.qoi.specs use marker, put, initial, clear, index, flush, valid, info, Prefix, channels, fits
+from native.List use drop-drop, lengths, set, replicate
+from std.List use append-nil
+from std.Path use sym, subst
+pub ruleset default_tactic = (with_elements, append_assoc, append-nil)
+
+pub pixels-returns-then-len-lt9 {𝓁} : needs.pixels-returns-then-len-lt9-goal {𝓁}
+pixels-returns-then-len-lt9 known =
+    let a = known.loop-left in
+    let e = more a.left known.args.c a.x.now a.p a.tab 0 a.out known.loop-left-test.is in
+    grind_qf
+
+pub pixels-returns-then-len-ne8 {𝓁} : needs.pixels-returns-then-len-ne8-goal {𝓁}
+pixels-returns-then-len-ne8 known =
+    let a = known.loop-left in
+    let e = done a.left known.args.c a.x.now a.p a.tab 0 a.out known.loop-left-test.is in
+    grind_qf
+
+pub pixels-returns-then-word-ne0 {𝓁} : needs.pixels-returns-then-word-ne0-goal {𝓁}
+pixels-returns-then-word-ne0 known =
+    let a = known.loop-left in
+    let e = done a.left known.args.c a.x.now a.p a.tab 0 a.out known.loop-left-test.is in
+    grind_qf
+
+pub pixels-returns-then-word-ne1 {𝓁} : needs.pixels-returns-then-word-ne1-goal {𝓁}
+pixels-returns-then-word-ne1 known =
+    let a = known.loop-left in
+    let e = done a.left known.args.c a.x.now a.p a.tab 0 a.out known.loop-left-test.is in
+    grind_qf
+
+pub pixels-returns {𝓁} : needs.pixels-returns-goal {𝓁}
+pixels-returns known =
+    let a = known.loop-left in
+    let e = done a.left known.args.c a.x.now a.p a.tab 0 a.out known.loop-left-test.is in
+    grind_qf
+
+pub encode-loop-left-init {𝓁} : needs.encode-loop-left-init-goal {𝓁}
+encode-loop-left-init known =
+    let a = known.args in
+    let z : length a.y.now - a.c * a.n ≡ 0 = omega in
+    (omega, known.requires.size, rw z refl,
+      ([], sym (append-nil a.out.old),
+        ready a.n a.c a.y.now [] a.n initial (replicate 64 clear) (λ tail room. rw z refl)), omega)
+
+pub encode-loop-left-preserved {𝓁} : needs.encode-loop-left-preserved-goal {𝓁}
+encode-loop-left-preserved known =
+    let a = known.args in
+    let b = known.loop-left in
+    let inv = b.invariant in
+    let i = length a.y.now - a.c * b.left in
+    let code = inv.3.0 in
+    let q = known.read-q.result in
+    let bound : a.c * b.left ≤ length a.y.now = grind in
+    let slot = known.slot.ensures.value in
+    let left = known.left.is in
+    let piece = known.read-q.ensures.value in
+    let empty = inv.3.2 in
+    let old = close a.n a.c a.y.now code b.left b.p b.tab b.k inv.4 empty in
+    (omega, grind lengths, grind (drop-drop a.c i a.y.now),
+       elim known.record-k.ensures.code [
+         inl delay ↦
+           let step = defer a.n a.c a.y.now code b.left b.p b.tab b.k empty known.loop-left-test.is bound
+                     (rw (← inv.2, ← delay.0) piece) in
+           (code, grind_qf, rw (left, slot, delay.0, delay.3) step)
+       | inr flushed ↦ elim flushed [
+         inl wrote ↦
+           let next = (code ++ flush b.k) ++ put b.p q b.tab in
+           let step = advance a.n a.c a.y.now (code ++ flush b.k) b.left b.p q b.tab
+                 (omega, omega, omega) (omega, omega, omega) old known.loop-left-test.is bound
+                 (rw (← inv.2) piece) in
+           (next, grind append_assoc, rw (left, slot, wrote.1)
+             (ready a.n a.c a.y.now next (b.left - 1) q (set b.tab (index q) q) step))
+       | inr full ↦
+           let bytes = code ++ flush b.k in
+           let start = ready a.n a.c a.y.now bytes b.left b.p b.tab old in
+           let step = defer a.n a.c a.y.now bytes b.left b.p b.tab 0 start known.loop-left-test.is bound
+                     (rw (← inv.2, ← full.0) piece) in
+           (bytes, grind append_assoc, rw (left, slot, full.0, full.3) step)
+         ]
+       ], known.record-k.ensures.count)
+
+pub encode-returns {𝓁} : needs.encode-returns-goal {𝓁}
+encode-returns known =
+    let a = known.args in
+    let b = known.loop-left in
+    let inv = b.invariant in
+    let code = inv.3.0 in
+    let zero : b.left ≡ 0 = omega in
+    let good = close a.n a.c a.y.now code b.left b.p b.tab b.k inv.4 inv.3.2 in
+    let bs = code ++ flush b.k in
+    (bs ++ marker, grind append_assoc, finish a.n a.c a.y.now bs b.p b.tab
+      (subst (λ k. Prefix a.n a.c a.y.now bs k b.p b.tab) zero good))
+
+pub encode_to_vec-returns {𝓁} : needs.encode_to_vec-returns-goal {𝓁}
+encode_to_vec-returns known =
+    let a = known.args in
+    let c = known.if-len-n-2.c in
+    let x = known.encode.ensures.value in
+    let ok : valid (info a.width a.height c 0) ≡ true = grind_qf in
+    let good = file a.width a.height c x.0 a.data.now known.ranges.width known.ranges.height ok
+                  (rw (← known.n.is) x.2) in
+    (grind_qf, grind_qf)
+
+pub pixels-returns-then-extra-left {𝓁} : needs.pixels-returns-then-extra-left-goal {𝓁}
+pixels-returns-then-extra-left known =
+    let a = known.loop-left in
+    let e = consume a.left known.args.c a.x.now a.p a.tab a.out known.chunk-q.result
+              known.loop-left-test.is omega known.chunk-q.ensures.code in
+    grind_qf
+
+pub pixels-loop-left-preserved {𝓁} : needs.pixels-loop-left-preserved-goal {𝓁}
+pixels-loop-left-preserved known =
+    let a = known.loop-left in
+    let e = consume a.left known.args.c a.x.now a.p a.tab a.out known.chunk-q.result
+              known.loop-left-test.is omega known.chunk-q.ensures.code in
+    grind_qf

@@ -1,0 +1,159 @@
+-- Copyright 2026 The qoi-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, Ok, Result, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, refl, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_or, replicate, set
+from Rattle.qoi.types use Error, Header, InvalidData, InvalidHeader, InvalidImage
+
+from std.List use append_assoc, append-nil
+from std.Path use ap, sym, subst, ◌∙◌
+from native.List use elements, lengths, get_elem?, get_elem?-eq-get_or, take-add, drop_left, take-length,
+    length-append, length-drop, length-take_of_le, take-append-drop
+from Rattle.qoi.specs use Bytes, Pixel, Step, valid, info, size_ok, channels, fits, Encoded, initial, index,
+    marker, clear, raw, chunk, body, walk, next, decode, header, at, be, ended, diff, luma
+
+from Rattle.qoi.specs use Pending, flush, same, put, literal, delta_code, change, Prefix, big, lead
+from native.List use drop-drop, take-suc
+
+abbrev pub Good : Pixel → Pixel → List Pixel → Bytes → Type 0
+Good p q tab bs = (0 < length bs) × ((x : Bytes) → chunk (bs ++ x) p tab ≡ (q, length bs, 0))
+
+abbrev pub Bounded : Pixel → Type 0
+Bounded p = (p.0 < 256) × (p.1 < 256) × (p.2 < 256)
+
+cancel : (x y bias green : ℕ) → x < 256 → y < 256 → bias ≤ 256 → green < 256 →
+    (x + green + change x y bias green + (256 - bias)) % 256 ≡ y
+cancel x y bias green a b c d = omega
+
+diff-good : (p q : Pixel) (tab : List Pixel) (r g b : ℕ) → p.3 ≡ q.3 → r < 4 → g < 4 → b < 4 →
+    (p.0 + r + 254) % 256 ≡ q.0 → (p.1 + g + 254) % 256 ≡ q.1 → (p.2 + b + 254) % 256 ≡ q.2 →
+    Good p q tab [ 64 + 16 * r + 4 * g + b ]
+diff-good p q tab r g b a rr gg bb red green blue = (omega, λ x. grind_qf)
+
+luma-good : (p q : Pixel) (tab : List Pixel) (u v w : ℕ) → p.3 ≡ q.3 → u < 64 → v < 16 → w < 16 →
+    (p.0 + u + v + 216) % 256 ≡ q.0 → (p.1 + u + 224) % 256 ≡ q.1 → (p.2 + u + w + 216) % 256 ≡ q.2 →
+    Good p q tab [ 128 + u, 16 * v + w ]
+luma-good p q tab u v w a uu vv ww red green blue = (omega, λ x. grind_qf)
+
+deltas : (p q : Pixel) (tab : List Pixel) → Bounded p → Bounded q → Good p q tab (delta_code p q)
+deltas p q tab small smaller = go (change p.0 q.0 2 0) (change p.1 q.1 2 0) (change p.2 q.2 2 0)
+    (change p.1 q.1 32 0) (change p.0 q.0 40 (change p.1 q.1 32 0)) (change p.2 q.2 40 (change p.1 q.1 32 0))
+    refl refl refl refl refl refl
+  where
+    bits : (b : Bool) → eqb p.3 q.3 ≡ b →
+        Good p q tab (cond b [ 254, q.0, q.1, q.2 ] [ 255, q.0, q.1, q.2, q.3 ])
+    bits true ok = (omega, λ x. grind_qf)
+    bits false _ = (omega, λ x. refl)
+
+    go : (r g b u v w : ℕ) → r ≡ change p.0 q.0 2 0 → g ≡ change p.1 q.1 2 0 → b ≡ change p.2 q.2 2 0 →
+        u ≡ change p.1 q.1 32 0 → v ≡ change p.0 q.0 40 u → w ≡ change p.2 q.2 40 u →
+        Good p q tab (cond (eqb p.3 q.3 && ltb r 4 && ltb g 4 && ltb b 4) [ 64 + 16 * r + 4 * g + b ]
+           (cond (eqb p.3 q.3 && ltb u 64 && ltb v 16 && ltb w 16) [ 128 + u, 16 * v + w ] (literal p q)))
+    go r g b u v w er eg eb eu ev ew =
+        step (eqb p.3 q.3 && ltb r 4 && ltb g 4 && ltb b 4) refl
+             (eqb p.3 q.3 && ltb u 64 && ltb v 16 && ltb w 16) refl
+      where
+        step : (a : Bool) → eqb p.3 q.3 && ltb r 4 && ltb g 4 && ltb b 4 ≡ a →
+            (d : Bool) → eqb p.3 q.3 && ltb u 64 && ltb v 16 && ltb w 16 ≡ d →
+            Good p q tab (cond a [ 64 + 16 * r + 4 * g + b ]
+              (cond d [ 128 + u, 16 * v + w ] (literal p q)))
+        step true works _ _ = diff-good p q tab r g b grind grind grind grind
+            (omega (cancel p.0 q.0 2 0 small.0 smaller.0 omega omega))
+            (omega (cancel p.1 q.1 2 0 small.1 smaller.1 omega omega))
+            (omega (cancel p.2 q.2 2 0 small.2 smaller.2 omega omega))
+        step false _ true works = luma-good p q tab u v w grind grind grind grind
+            (rw ev (cancel p.0 q.0 40 u small.0 smaller.0 omega grind))
+            (omega (cancel p.1 q.1 32 0 small.1 smaller.1 omega omega))
+            (rw ew (cancel p.2 q.2 40 u small.2 smaller.2 omega grind))
+        step false _ false _ = bits (eqb p.3 q.3) refl
+
+pub emitted : (p q : Pixel) (tab : List Pixel) → Bounded p → Bounded q → Good p q tab (put p q tab)
+emitted p q tab small smaller = go (same (get_or tab (index q) clear) q) refl (same p q) refl
+  where
+    go : (a : Bool) → same (get_or tab (index q) clear) q ≡ a →
+         (b : Bool) → same p q ≡ b →
+         Good p q tab (cond a (cond b [ 192 ] [ index q ]) (delta_code p q))
+    go true _ true e = (omega, λ x. grind_qf)
+    go true e false _ = (omega, λ x. grind_qf)
+    go false _ _ _ = deltas p q tab small smaller
+
+-- One emitted chunk can be read in front of any possible continuation.
+pub advance : (n c : ℕ) (y code : Bytes) (left : ℕ) (p q : Pixel) (tab : List Pixel) →
+    Bounded p → Bounded q → Prefix n c y code left p tab → 0 < left → c * left ≤ length y →
+    raw c q ≡ take c (drop (length y - c * left) y) →
+    Prefix n c y (code ++ put p q tab) (left - 1) q (set tab (index q) q)
+advance n c y code zero p q tab _ _ _ impossible _ _ _ _ = absurd omega
+advance n c y code (suc t) p q tab small smaller old _ size pixel tail room =
+    let i = length y - c * suc t in
+    let bs = put p q tab in
+    let good = emitted p q tab small smaller in
+    let step : chunk (bs ++ tail) p tab ≡ (q, length bs, 0) = good.1 tail in
+    let enough : ltb (length (bs ++ tail)) 9 ≡ false = grind only (good.0, length-append bs tail, room) in
+    let split : length y - c * t ≡ i + c = omega in
+    let dec : suc t - 1 ≡ t = omega in
+    let upto : take i y ++ raw c q ≡ take (length y - c * t) y = rw (pixel, split) (sym (take-add i c y)) in
+    rw (append_assoc code bs tail, old (bs ++ tail) (omega (length-append bs tail)), dec)
+      (unfold walk in rw (enough, step, drop_left bs tail, upto) refl)
+
+pub finish : (n c : ℕ) (y code : Bytes) (p : Pixel) (tab : List Pixel) →
+    Prefix n c y code 0 p tab → body n c (code ++ marker) ≡ Ok y
+unfolding walk
+finish n c y code p tab good =
+    let all : length y - c * 0 ≡ length y = omega in
+    old ∙ ap Ok (ap (λ i. take i y) all ∙ take-length y)
+  where
+    old : body n c (code ++ marker) ≡ Ok (take (length y - c * 0) y)
+    old = good marker omega
+
+pub file : (w h c : ℕ) (x y : Bytes) → w < 2 ^ 32 → h < 2 ^ 32 →
+    valid (info w h c 0) ≡ true → body (w * h) c x ≡ Ok y →
+    decode (lead w h c ++ x) ≡ Ok (info w h c 0, y)
+file w h c x y width height ok good =
+    let head : header (lead w h c ++ x) ≡ Ok (info w h c 0) = grind_qf in
+    rw (head, good) refl
+
+-- A pending group, once flushed, is an ordinary prefix.
+pub close : (n c : ℕ) (y code : Bytes) (left : ℕ) (p : Pixel) (tab : List Pixel) (k : ℕ) →
+    k ≤ 62 → Pending n c y code left p tab k → Prefix n c y (code ++ flush k) left p tab
+close n c y code left p tab k small good tail room =
+    let e : k + 0 ≡ k = omega in
+    rw e at (good 0 omega (inr refl) tail room)
+
+pub ready : (n c : ℕ) (y code : Bytes) (left : ℕ) (p : Pixel) (tab : List Pixel) →
+    Prefix n c y code left p tab → Pending n c y code left p tab 0
+ready n c y code left p tab prefix extra bound no_more tail room =
+    let z : extra ≡ 0 = grind in
+    rw (z, append-nil code) (prefix tail room)
+
+-- Extending the buffered run by one contributes precisely the next raw pixel.
+pub defer : (n c : ℕ) (y code : Bytes) (left : ℕ) (p : Pixel) (tab : List Pixel) (k : ℕ) →
+    Pending n c y code left p tab k → 0 < left → c * left ≤ length y →
+    raw c p ≡ take c (drop (length y - c * left) y) →
+    Pending n c y code (left - 1) p (set tab (index p) p) (k + 1)
+defer n c y code zero p tab k old impossible size pixel extra bound _ tail room = absurd omega
+defer n c y code (suc t) p tab k old pos size pixel extra bound _ tail room =
+    let i = length y - c * suc t in
+    let split : length y - c * t ≡ i + c = omega in
+    let dec : suc t - 1 ≡ t = omega in
+    let upto : take i y ++ raw c p ≡ take (length y - c * t) y = rw (pixel, split) (sym (take-add i c y)) in
+    let cases : (k ≡ 0) ⊎ (0 < k) = omega in
+    elim cases [
+      inl z ↦
+        let f : flush (k + 1 + extra) ≡ [ 192 + extra ] = grind_qf in
+        let start : code ++ flush k ≡ code = grind (append-nil code) in
+        let pre = close n c y code (suc t) p tab k omega old in
+        let first = pre ((192 + extra) ∷ tail) omega in
+        let read : chunk ((192 + extra) ∷ tail) p tab ≡ (p, 1, extra) = grind_qf in
+        let enough : ltb (length ((192 + extra) ∷ tail)) 9 ≡ false = grind in
+        rw (f, append_assoc code [ 192 + extra ] tail, dec)
+          ((rw start at first) ∙ (unfold walk in rw (enough, read, upto) refl))
+    | inr positive ↦
+        let e : k + 1 + extra ≡ k + suc extra = omega in
+        let h : eqb (suc extra) 0 ≡ false = grind in
+        let sub : suc extra - 1 ≡ extra = omega in
+        rw (e, dec, old (suc extra) omega (inl positive) tail room)
+          (unfold walk in rw (h, sub, upto) refl)
+    ]

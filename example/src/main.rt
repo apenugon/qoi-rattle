@@ -1,0 +1,31 @@
+// Copyright 2026 The qoi-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Any well-sized image comes back unchanged.
+#![targets("x86_64-linux")]
+
+use qoi::{decode_to_vec, encode_to_vec, Error, Header};
+
+ghost { from Rattle.qoi.specs use fits, info, channels };
+
+#[total]
+pub fn round_trip(data: &[u8], w: u32, h: u32) -> Result<(Header, Vec<u8>), Error>
+    requires { fits w h data.now ≡ true }
+    ensures { result ≡ Ok (info w h (channels w h data.now) 0, data.now) }
+{
+    match encode_to_vec(data, w, h) {
+        Err(error) => Err(error),
+        Ok(file) => decode_to_vec(&file),
+    }
+}
+
+#[unconfined]
+fn main() {
+    let rgb = [255, 0, 0, 255, 0, 0, 0, 0, 255];
+    let file = encode_to_vec(&rgb, 3, 1).unwrap();
+    let (header, pixels) = decode_to_vec(&file).unwrap();
+    assert!(header.width == 3 && header.height == 1);
+    assert!(pixels.as_slice() == &rgb);
+    assert!(round_trip(&rgb, 3, 1).is_ok());
+    println!("{} RGB pixels in {} bytes", header.width, file.len());
+}

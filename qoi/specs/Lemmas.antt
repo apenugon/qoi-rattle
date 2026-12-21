@@ -1,0 +1,23 @@
+-- Copyright 2026 The qoi-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, Ok, Result, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, refl, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_or, replicate, set
+from Rattle.qoi.types use Error, Header, InvalidData, InvalidHeader, InvalidImage
+
+from Rattle.qoi.specs use Bytes, Encoded, channels, decode, fits, info
+
+-- Encoding cannot fail on a correctly sized image.
+pub round_trip : (w h : ℕ) (y : Bytes) (r : Result Bytes Error) →
+    Encoded w h y r → fits w h y ≡ true →
+    (file : Bytes) × (r ≡ Ok file) × (decode file ≡ Ok (info w h (channels w h y) 0, y))
+round_trip w h y (Ok x) good _ = (x, refl, good.1)
+round_trip w h y (Err e) bad ok = absurd (cc only (bad.0, ok))
+
+-- One encoding cannot represent two different input images.
+pub unique : (x y z : Bytes) (w h u v : ℕ) →
+    Encoded w h y (Ok x) → Encoded u v z (Ok x) → (w ≡ u) × (h ≡ v) × (y ≡ z)
+unique x y z w h u v first second = grind_qf only (first.1, second.1)

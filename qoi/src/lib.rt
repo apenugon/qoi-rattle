@@ -1,0 +1,343 @@
+// Copyright 2026 The qoi-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! QOI 1.0 for interleaved RGB and RGBA bytes.
+
+#![targets("x86_64-linux")]
+#![total]
+
+/// Metadata in the first 14 bytes. Channels are 3 (RGB) or 4 (RGBA).
+/// Color space 0 means sRGB with linear alpha, 1 means linear throughout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Header {
+    pub width: u32,
+    pub height: u32,
+    pub channels: u8,
+    pub colorspace: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Error {
+    /// Truncated header, wrong magic, invalid fields, or rejected dimensions.
+    InvalidHeader,
+    /// Chunks and end marker do not match the header or file size.
+    InvalidData,
+    /// Encoder input has invalid dimensions or the wrong byte count.
+    InvalidImage,
+}
+
+fn word(x: &[u8], i: usize) -> u32
+    requires { i + 4 ≤ length x.now }
+    ensures { result ≡ specs.be x.now i }
+{
+    (x[i] as u32) * 16777216 + (x[i + 1] as u32) * 65536 + (x[i + 2] as u32) * 256 + x[i + 3] as u32
+}
+
+/// Check the header alone. Use this to enforce a smaller pixel limit before decoding.
+pub fn decode_header(data: &[u8]) -> Result<Header, Error>
+    ensures { result ≡ specs.header data.now }
+    ensures size { (h : types.Header) → result ≡ Ok h → 14 ≤ length data.now }
+{
+    if data.len() < 14 { return Err(Error::InvalidHeader); }
+    if word(data, 0) != 0x716f6966 { return Err(Error::InvalidHeader); }
+    let width = word(data, 4);
+    let height = word(data, 8);
+    let channels = data[12];
+    let colorspace = data[13];
+    let n = (width as usize) * (height as usize);
+    if n == 0 { return Err(Error::InvalidHeader); }
+    if n > 400000000 { return Err(Error::InvalidHeader); }
+    if channels < 3 { return Err(Error::InvalidHeader); }
+    if channels > 4 { return Err(Error::InvalidHeader); }
+    if colorspace > 1 { return Err(Error::InvalidHeader); }
+    Ok(Header { width, height, channels, colorspace })
+}
+
+ghost { from Rattle.alloc.specs.Lists use repeated };
+
+type Pixel = (u8, u8, u8, u8);
+
+#[inline]
+fn slot(p: Pixel) -> usize
+    ensures { result ≡ specs.index p }
+    ensures bound { result < 64 }
+{
+    ((p.0 as usize) * 3 + (p.1 as usize) * 5 + (p.2 as usize) * 7 + (p.3 as usize) * 11) % 64
+}
+
+#[inline]
+fn delta(a: u8, b: u8, bias: u8) -> u8
+    ensures { result ≡ (a + b + (256 - bias)) % 256 }
+{
+    ((a as u16 + b as u16 + 256 - bias as u16) % 256) as u8
+}
+
+#[inline]
+fn chunk(x: &[u8], p: Pixel, tab: &[Pixel; 64]) -> (Pixel, usize, u8)
+    requires { 5 ≤ length x.now }
+    ensures code { result ≡ specs.chunk x.now p tab.now }
+    ensures used { result.1 ≤ 5 }
+{
+    let t = x[0];
+    if t == 255 {
+        return ((x[1], x[2], x[3], x[4]), 5, 0);
+    }
+    if t == 254 {
+        return ((x[1], x[2], x[3], p.3), 4, 0);
+    }
+    if t < 64 {
+        return (tab[t as usize], 1, 0);
+    }
+    if t < 128 {
+        let r = delta(p.0, t / 16 % 4, 2);
+        let g = delta(p.1, t / 4 % 4, 2);
+        let b = delta(p.2, t % 4, 2);
+        return ((r, g, b, p.3), 1, 0);
+    }
+    if t < 192 {
+        let v = t % 64;
+        let r = delta(p.0, v + x[1] / 16, 40);
+        let g = delta(p.1, v, 32);
+        let b = delta(p.2, v + x[1] % 16, 40);
+        return ((r, g, b, p.3), 2, 0);
+    }
+    (p, 1, t - 192)
+}
+
+#[inline]
+fn append(out: &mut Vec<u8>, c: u8, p: Pixel, count: usize)
+    ensures { out.new ≡ out.old ++ repeated (specs.raw c p) count }
+{
+    // Avoid the repeated-copy loop for ordinary one-pixel chunks.
+    if count == 1 {
+        if c == 4 {
+            out.extend_from_bytes(&[p.0, p.1, p.2, p.3]);
+            return;
+        }
+        out.extend_from_bytes(&[p.0, p.1, p.2]);
+        return;
+    }
+    if c == 4 {
+        out.extend_repeating(&[p.0, p.1, p.2, p.3], count);
+    } else {
+        out.extend_repeating(&[p.0, p.1, p.2], count);
+    }
+}
+
+fn pixels(data: &[u8], count: usize, c: u8) -> Result<Vec<u8>, Error>
+    ensures { result ≡ specs.body count c data.now }
+{
+    let mut x = data;
+    let mut p: Pixel = (0, 0, 0, 255);
+    let mut tab: [Pixel; 64] = [(0, 0, 0, 0); 64];
+    let mut out = Vec::new();
+    let mut left = count;
+    // Decode each chunk once, including every copy in a run.
+    while left > 0 {
+        if x.len() < 9 {
+            return Err(Error::InvalidData);
+        }
+        let (q, width, extra) = chunk(x, p, &tab);
+        if extra as usize >= left {
+            return Err(Error::InvalidData);
+        }
+        let copies = extra as usize + 1;
+        x = &x[width..];
+        p = q;
+        tab[slot(q)] = q;
+        append(&mut out, c, q, copies);
+        left -= copies;
+    }
+    if x.len() != 8 { return Err(Error::InvalidData); }
+    if word(x, 0) != 0 { return Err(Error::InvalidData); }
+    if word(x, 4) != 1 { return Err(Error::InvalidData); }
+    Ok(out)
+}
+
+/// Decode one complete file, with no trailing bytes. Return tightly packed rows.
+pub fn decode_to_vec(data: &[u8]) -> Result<(Header, Vec<u8>), Error>
+    ensures { result ≡ specs.decode data.now }
+{
+    match decode_header(data) {
+        Err(e) => Err(e),
+        Ok(h) => match pixels(&data[14..], h.width as usize * h.height as usize, h.channels) {
+            Err(e) => Err(e),
+            Ok(y) => Ok((h, y)),
+        },
+    }
+}
+
+#[inline]
+fn same(a: Pixel, b: Pixel) -> bool
+    ensures { result ≡ specs.same a b }
+{
+    a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 == b.3
+}
+
+#[inline]
+fn literal(out: &mut Vec<u8>, p: Pixel, q: Pixel)
+    ensures { out.new ≡ out.old ++ specs.literal p q }
+{
+    if p.3 == q.3 {
+        out.extend_from_bytes(&[254, q.0, q.1, q.2]);
+        return;
+    }
+    out.extend_from_bytes(&[255, q.0, q.1, q.2, q.3]);
+}
+
+#[inline]
+fn change(old: u8, new: u8, bias: u8, green: u8) -> u8
+    ensures { result ≡ specs.change old new bias green }
+{
+    ((new as u16 + 512 + bias as u16 - old as u16 - green as u16) % 256) as u8
+}
+
+#[inline]
+fn delta_code(out: &mut Vec<u8>, p: Pixel, q: Pixel)
+    ensures { out.new ≡ out.old ++ specs.delta_code p q }
+{
+    let r = change(p.0, q.0, 2, 0);
+    let g = change(p.1, q.1, 2, 0);
+    let b = change(p.2, q.2, 2, 0);
+    if p.3 == q.3 && r < 4 && g < 4 && b < 4 {
+        out.push(64 + 16 * r + 4 * g + b);
+        return;
+    }
+    let u = change(p.1, q.1, 32, 0);
+    let v = change(p.0, q.0, 40, u);
+    let w = change(p.2, q.2, 40, u);
+    if p.3 == q.3 && u < 64 && v < 16 && w < 16 {
+        out.extend_from_bytes(&[128 + u, 16 * v + w]);
+        return;
+    }
+    literal(out, p, q);
+}
+
+#[inline]
+fn emit(out: &mut Vec<u8>, p: Pixel, q: Pixel, tab: &[Pixel; 64])
+    ensures { out.new ≡ out.old ++ specs.put p q tab.now }
+{
+    let i = slot(q);
+    if same(tab[i], q) {
+        if same(p, q) {
+            out.push(192);
+            return;
+        }
+        out.push(i as u8);
+        return;
+    }
+    delta_code(out, p, q);
+}
+
+#[inline]
+fn read(x: &[u8], c: u8) -> Pixel
+    requires { (c ≡ 3) ⊎ (c ≡ 4) }
+    requires room { c ≤ length x.now }
+    ensures { specs.raw c result ≡ take c x.now }
+{
+    if c == 4 {
+        return (x[0], x[1], x[2], x[3]);
+    }
+    (x[0], x[1], x[2], 255)
+}
+
+fn big(x: u32) -> [u8; 4]
+    ensures { result ≡ specs.big x }
+{
+    [(x / 16777216) as u8, (x / 65536 % 256) as u8, (x / 256 % 256) as u8, (x % 256) as u8]
+}
+
+fn lead(w: u32, h: u32, c: u8) -> Vec<u8>
+    ensures { result ≡ specs.lead w h c }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(b"qoif");
+    out.extend_from_bytes(&big(w));
+    out.extend_from_bytes(&big(h));
+    out.extend_from_bytes(&[c, 0]);
+    out
+}
+
+#[inline]
+fn flush(out: &mut Vec<u8>, k: u8)
+    requires { k ≤ 62 }
+    ensures { out.new ≡ out.old ++ specs.flush k }
+{
+    if k > 0 {
+        out.push(191 + k);
+        return;
+    }
+}
+
+#[inline]
+fn queue(out: &mut Vec<u8>, p: Pixel, q: Pixel, tab: &[Pixel; 64], k: u8) -> u8
+    requires { k ≤ 62 }
+    ensures count { result ≤ 62 }
+    ensures code {
+        ((q ≡ p) × (k < 62) × (out.new ≡ out.old) × (result ≡ k + 1))
+        ⊎ ((out.new ≡ (out.old ++ specs.flush k) ++ specs.put p q tab.now) × (result ≡ 0))
+    }
+{
+    // Store the first opaque black explicitly, so readers which skip cache writes
+    // on RUN also have a value in its slot.
+    if same(p, q) && k < 62 && same(tab[slot(q)], q) {
+        return k + 1;
+    }
+    flush(out, k);
+    emit(out, p, q, tab);
+    0
+}
+
+// A full run ends before the next pixel, which may start another run.
+#[inline]
+fn record(out: &mut Vec<u8>, p: Pixel, q: Pixel, tab: &[Pixel; 64], k: u8) -> u8
+    requires { k ≤ 62 }
+    ensures count { result ≤ 62 }
+    ensures code {
+        ((q ≡ p) × (k < 62) × (out.new ≡ out.old) × (result ≡ k + 1))
+        ⊎ (((out.new ≡ (out.old ++ specs.flush k) ++ specs.put p q tab.now) × (result ≡ 0))
+           ⊎ ((q ≡ p) × (k ≡ 62) × (out.new ≡ out.old ++ specs.flush k) × (result ≡ 1)))
+    }
+{
+    if k == 62 && same(p, q) {
+        flush(out, k);
+        return 1;
+    }
+    queue(out, p, q, tab, k)
+}
+
+fn encode(y: &[u8], n: usize, c: u8, out: &mut Vec<u8>)
+    requires format { (c ≡ 3) ⊎ (c ≡ 4) }
+    requires size { length y.now ≡ c * n }
+    ensures { (x : List ℕ) × (out.new ≡ out.old ++ x) × (specs.body n c x ≡ Ok y.now) }
+{
+    let mut left = n;
+    let mut input = y;
+    let mut k = 0u8;
+    let mut p: Pixel = (0, 0, 0, 255);
+    let mut tab: [Pixel; 64] = [(0, 0, 0, 0); 64];
+    while left > 0 {
+        let q = read(input, c);
+        k = record(out, p, q, &tab, k);
+        tab[slot(q)] = q;
+        p = q;
+        input = &input[c as usize..];
+        left -= 1;
+    }
+    flush(out, k);
+    out.extend_from_bytes(&[0, 0, 0, 0, 0, 0, 0, 1]);
+}
+
+/// Write a complete sRGB file. Infer RGB or RGBA from the length of the pixel slice.
+pub fn encode_to_vec(data: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Error>
+    ensures { specs.Encoded width height data.now result }
+{
+    let n = width as usize * height as usize;
+    if n == 0 { return Err(Error::InvalidImage); }
+    if n > 400000000 { return Err(Error::InvalidImage); }
+    if data.len() != 3 * n && data.len() != 4 * n { return Err(Error::InvalidImage); }
+    let c = if data.len() == 3 * n { 3 } else { 4 };
+    let mut out = lead(width, height, c);
+    encode(data, n, c, &mut out);
+    Ok(out)
+}

@@ -1,0 +1,24 @@
+-- Copyright 2026 The qoi-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget, ◌≡◌, ◌≤◌, length, drop, ◌*◌, ◌-◌, ◌++◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.qoi.crate.given {𝓁} as asked
+from Rattle.qoi.specs use body, walk, Pending, Bytes
+
+abbrev pub pixels : asked.pixels-given
+pixels = record {
+    loop-left = λ now. body now.count now.c now.data.now ≡ walk now.left now.c now.x.now now.p now.tab 0 now.out;
+    loop-left-measure = λ now. now.left;
+}
+
+abbrev pub encode : asked.encode-given
+encode = record {
+    loop-left = λ a.
+      (a.left ≤ a.n) × (length a.input.now ≡ a.c * a.left)
+      × (a.input.now ≡ drop (length a.y.now - a.c * a.left) a.y.now)
+      × ((code : Bytes) × (a.out.old ≡ a.args.out.old ++ code)
+         × Pending a.n a.c a.y.now code a.left a.p a.tab a.k) × (a.k ≤ 62);
+    loop-left-measure = λ now. now.left;
+}

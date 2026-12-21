@@ -1,0 +1,71 @@
+-- Copyright 2026 The qoi-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, Ok, Result, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, refl, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_or, replicate, set
+from Rattle.qoi.types use Error, Header, InvalidData, InvalidHeader, InvalidImage
+
+from std.List use append_assoc, append-nil
+from std.Path use ap, sym, subst, ◌∙◌
+from native.List use elements, lengths, get_elem?, get_elem?-eq-get_or, take-add, drop_left, take-length,
+    length-append, length-drop, length-take_of_le, take-append-drop
+from Rattle.qoi.specs use Bytes, Pixel, Step, valid, info, size_ok, channels, fits, Encoded, initial, index,
+    marker, clear, raw, chunk, body, walk, next, decode, header, at, be, ended, diff, luma
+
+from native.List use set-set
+from Rattle.alloc.specs.Lists use repeated
+
+pub done : (n c : ℕ) (x : Bytes) (p : Pixel) (tab : List Pixel) (k : ℕ) (out : Bytes) → n ≤ 0 →
+    walk n c x p tab k out ≡ cond (eqb k 0 && ended x) (Ok out) (Err InvalidData)
+unfolding walk
+done zero _ _ _ _ _ _ _ = refl
+done (suc n) _ _ _ _ _ _ h = absurd omega
+
+pub more : (n c : ℕ) (x : Bytes) (p : Pixel) (tab : List Pixel) (k : ℕ) (out : Bytes) → 0 < n →
+    let s = next x p tab k in
+    walk n c x p tab k out ≡ cond (eqb k 0 && ltb (length x) 9) (Err InvalidData)
+      (walk (n - 1) c (drop s.1 x) s.0 (set tab (index s.0) s.0) s.2 (out ++ raw c s.0))
+unfolding walk
+more zero _ _ _ _ _ _ h = absurd omega
+more (suc n) c x p tab k out _ =
+    let e : suc n - 1 ≡ n = omega in rw e refl
+
+-- All the remaining copies of one run fit, or the decoder must reject it.
+copies : (k n c : ℕ) (x : Bytes) (p : Pixel) (tab : List Pixel) (out : Bytes) →
+    let cache = set tab (index p) p in
+    walk n c x p cache k out ≡
+        cond (leb k n) (walk (n - k) c x p cache 0 (out ++ repeated (raw c p) k)) (Err InvalidData)
+unfolding walk
+copies zero n c x p tab out =
+    let ok : leb 0 n ≡ true = grind in
+    let e : n - 0 ≡ n = omega in
+    rw (ok, e, append-nil out) refl
+copies (suc k) zero c x p tab out =
+    let a : eqb (suc k) 0 ≡ false = grind in
+    let b : leb (suc k) 0 ≡ false = grind in
+    rw (a, b) refl
+copies (suc k) (suc n) c x p tab out =
+    let a : eqb (suc k) 0 ≡ false = grind in
+    let b : leb (suc k) (suc n) ≡ leb k n = grind in
+    let d : suc k - 1 ≡ k = omega in
+    let e : suc n - suc k ≡ n - k = omega in
+    rw (a, b, d, e, set-set tab (index p) p p, copies k n c x p tab (out ++ raw c p),
+        append_assoc out (raw c p) (repeated (raw c p) k)) refl
+
+pub consume : (n c : ℕ) (x : Bytes) (p : Pixel) (tab : List Pixel) (out : Bytes) (s : Step) →
+    0 < n → 9 ≤ length x → s ≡ chunk x p tab →
+    walk n c x p tab 0 out ≡ cond (ltb s.2 n)
+      (walk (n - (s.2 + 1)) c (drop s.1 x) s.0 (set tab (index s.0) s.0) 0
+              (out ++ repeated (raw c s.0) (s.2 + 1))) (Err InvalidData)
+unfolding walk
+consume zero _ _ _ _ _ _ bad _ _ = absurd omega
+consume (suc n) c x p tab out s _ room parsed =
+    let a : ltb (length x) 9 ≡ false = grind in
+    let b : ltb s.2 (suc n) ≡ leb s.2 n = grind in
+    let d : suc n - (s.2 + 1) ≡ n - s.2 = omega in
+    let e : s.2 + 1 ≡ suc s.2 = omega in
+    rw (a, ← parsed, b, d, e, copies s.2 n c (drop s.1 x) s.0 tab (out ++ raw c s.0),
+        append_assoc out (raw c s.0) (repeated (raw c s.0) s.2)) refl

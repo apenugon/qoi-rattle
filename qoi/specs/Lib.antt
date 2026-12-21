@@ -1,0 +1,166 @@
+-- Copyright 2026 The qoi-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, Ok, Result, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, refl, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_or, replicate, set
+from Rattle.qoi.types use Error, Header, InvalidData, InvalidHeader, InvalidImage
+
+-- QOI 1.0, January 5, 2022. RGB and RGBA images use the same four-component state.
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub Pixel : Type 0
+Pixel = ℕ × ℕ × ℕ × ℕ
+
+abbrev pub at : Bytes → ℕ → ℕ
+at x i = get_or x i 0
+
+abbrev pub be : Bytes → ℕ → ℕ
+be x i = at x i * 16777216 + at x (i + 1) * 65536 + at x (i + 2) * 256 + at x (i + 3)
+
+-- Image size limit of qoi 0.4.1.
+abbrev pub size_ok : ℕ → Bool
+size_ok n = ltb 0 n && leb n 400000000
+
+abbrev pub info : ℕ → ℕ → ℕ → ℕ → Header
+info w h c s = record { width = w; height = h; channels = c; colorspace = s }
+
+abbrev pub valid : Header → Bool
+valid h = size_ok (h.width * h.height) && (eqb h.channels 3 || eqb h.channels 4) && leb h.colorspace 1
+
+abbrev pub header : Bytes → Result Header Error
+header x =
+    let h = info (be x 4) (be x 8) (at x 12) (at x 13) in
+    cond (leb 14 (length x) && eqb (be x 0) 0x716f6966 && valid h) (Ok h) (Err InvalidHeader)
+
+abbrev pub initial : Pixel
+initial = (0, 0, 0, 255)
+
+abbrev pub clear : Pixel
+clear = (0, 0, 0, 0)
+
+abbrev pub index : Pixel → ℕ
+index p = (p.0 * 3 + p.1 * 5 + p.2 * 7 + p.3 * 11) % 64
+
+abbrev pub raw : ℕ → Pixel → Bytes
+raw c p = cond (eqb c 4) [ p.0, p.1, p.2, p.3 ] [ p.0, p.1, p.2 ]
+
+-- Add the biased differences, reducing modulo 256.
+abbrev pub diff : Pixel → ℕ → Pixel
+diff p t = ((p.0 + t / 16 % 4 + 254) % 256, (p.1 + t / 4 % 4 + 254) % 256,
+            (p.2 + t % 4 + 254) % 256, p.3)
+
+abbrev pub luma : Pixel → ℕ → ℕ → Pixel
+luma p t u =
+    let g = t % 64 in
+    ((p.0 + g + u / 16 + 216) % 256, (p.1 + g + 224) % 256, (p.2 + g + u % 16 + 216) % 256, p.3)
+
+-- Next pixel, bytes consumed, repeats remaining. The one-byte tags take precedence.
+abbrev pub Step : Type 0
+Step = Pixel × ℕ × ℕ
+
+abbrev pub chunk : Bytes → Pixel → List Pixel → Step
+chunk x p tab =
+    let t = at x 0 in
+    cond (eqb t 255) ((at x 1, at x 2, at x 3, at x 4), 5, 0)
+   (cond (eqb t 254) ((at x 1, at x 2, at x 3, p.3), 4, 0)
+   (cond (ltb t 64) (get_or tab t clear, 1, 0)
+   (cond (ltb t 128) (diff p t, 1, 0)
+   (cond (ltb t 192) (luma p t (at x 1), 2, 0)
+                     (p, 1, t - 192)))))
+
+abbrev pub marker : Bytes
+marker = [ 0, 0, 0, 0, 0, 0, 0, 1 ]
+
+abbrev pub ended : Bytes → Bool
+ended x = eqb (length x) 8 && eqb (be x 0) 0 && eqb (be x 4) 1
+
+abbrev pub next : Bytes → Pixel → List Pixel → ℕ → Step
+next x p tab k = cond (eqb k 0) (chunk x p tab) (p, 0, k - 1)
+
+-- One step per remaining pixel. A new chunk needs at least its tag plus the eight marker bytes.
+-- If a longer chunk eats into the marker, the final length test fails.
+unfoldable pub walk : (remaining channels : ℕ) → Bytes → Pixel → List Pixel → ℕ → Bytes → Result Bytes Error
+walk zero _ x _ _ k out = cond (eqb k 0 && ended x) (Ok out) (Err InvalidData)
+walk (suc n) c x p tab k out =
+    let s = next x p tab k in
+    let q = s.0 in
+    cond (eqb k 0 && ltb (length x) 9) (Err InvalidData)
+      (walk n c (drop s.1 x) q (set tab (index q) q) s.2 (out ++ raw c q))
+
+abbrev pub body : ℕ → ℕ → Bytes → Result Bytes Error
+body n c x = walk n c x initial (replicate 64 clear) 0 []
+
+abbrev pub decode : Bytes → Result (Header × Bytes) Error
+decode x = elim (header x) [
+    Err e ↦ Err e
+  | Ok h ↦ elim (body (h.width * h.height) h.channels (drop 14 x)) [
+        Err e ↦ Err e
+      | Ok y ↦ Ok (h, y)
+      ]
+  ]
+
+-- Encoding is a relation. Different legal chunk choices can represent the same pixels.
+abbrev pub fits : ℕ → ℕ → Bytes → Bool
+fits w h y = size_ok (w * h) && (eqb (length y) (3 * (w * h)) || eqb (length y) (4 * (w * h)))
+
+abbrev pub channels : ℕ → ℕ → Bytes → ℕ
+channels w h y = cond (eqb (length y) (3 * (w * h))) 3 4
+
+abbrev pub Encoded : ℕ → ℕ → Bytes → Result Bytes Error → Type 0
+Encoded w h y (Err e) = (fits w h y ≡ false) × (e ≡ InvalidImage)
+Encoded w h y (Ok x) = (fits w h y ≡ true) × (decode x ≡ Ok (info w h (channels w h y) 0, y))
+
+-- Helpers for constructing a stream. A prefix represents exactly the already encoded
+-- part of the pixel array, regardless of the bytes to be written next.
+abbrev pub Prefix : (n c : ℕ) (y code : Bytes) (left : ℕ) (p : Pixel) (tab : List Pixel) → Type 0
+Prefix n c y code left p tab =
+    (tail : Bytes) → 8 ≤ length tail →
+      body n c (code ++ tail) ≡ walk left c tail p tab 0 (take (length y - c * left) y)
+
+abbrev pub same : Pixel → Pixel → Bool
+same p q = eqb p.0 q.0 && eqb p.1 q.1 && eqb p.2 q.2 && eqb p.3 q.3
+
+abbrev pub literal : Pixel → Pixel → Bytes
+literal p q = cond (eqb p.3 q.3) [ 254, q.0, q.1, q.2 ] [ 255, q.0, q.1, q.2, q.3 ]
+
+-- Encode a difference with the indicated bias, optionally relative to the green field.
+abbrev pub change : ℕ → ℕ → ℕ → ℕ → ℕ
+change old new bias green = (new + 512 + bias - old - green) % 256
+
+abbrev pub delta_code : Pixel → Pixel → Bytes
+delta_code p q =
+    let r = change p.0 q.0 2 0 in
+    let g = change p.1 q.1 2 0 in
+    let b = change p.2 q.2 2 0 in
+    let u = change p.1 q.1 32 0 in
+    let v = change p.0 q.0 40 u in
+    let w = change p.2 q.2 40 u in
+    cond (eqb p.3 q.3 && ltb r 4 && ltb g 4 && ltb b 4) [ 64 + 16 * r + 4 * g + b ]
+      (cond (eqb p.3 q.3 && ltb u 64 && ltb v 16 && ltb w 16) [ 128 + u, 16 * v + w ] (literal p q))
+
+abbrev pub put : Pixel → Pixel → List Pixel → Bytes
+put p q tab = cond (same (get_or tab (index q) clear) q)
+    (cond (same p q) [ 192 ] [ index q ]) (delta_code p q)
+
+abbrev pub big : ℕ → Bytes
+big w = [ w / 16777216, w / 65536 % 256, w / 256 % 256, w % 256 ]
+
+abbrev pub lead : ℕ → ℕ → ℕ → Bytes
+lead w h c = [ 113, 111, 105, 102 ] ++ big w ++ big h ++ [ c, 0 ]
+
+abbrev pub flush : ℕ → Bytes
+flush k = cond (eqb k 0) [] [ 191 + k ]
+
+-- Until a run is flushed it can be extended. The decoder will have those extra copies pending.
+abbrev pub Pending : (n c : ℕ) (y code : Bytes) (left : ℕ) (p : Pixel) (tab : List Pixel) (k : ℕ) → Type 0
+Pending n c y code left p tab k =
+    (extra : ℕ) → k + extra ≤ 62 → ((0 < k) ⊎ (extra ≡ 0)) →
+    (tail : Bytes) → 8 ≤ length tail →
+    body n c ((code ++ flush (k + extra)) ++ tail) ≡
+      walk left c tail p tab extra (take (length y - c * left) y)

@@ -1,0 +1,12 @@
+{
+  "name": "qoi-rattle",
+  "version": "0.1.0",
+  "description": "Read and write QOI images in Rattle with a proved round trip.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/qoi-rattle",
+  "repository": "https://github.com/jiayaoqijia/qoi-rattle"
+}
